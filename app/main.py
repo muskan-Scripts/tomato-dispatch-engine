@@ -70,7 +70,9 @@ app.add_middleware(
 
 @app.exception_handler(APIError)
 async def api_error_handler(_: Request, exc: APIError):
-    return error_response(exc.status_code, exc.code, exc.message, exc.details)
+    return error_response(
+        exc.status_code, exc.code, exc.message, exc.details, headers=exc.headers
+    )
 
 
 @app.exception_handler(RequestValidationError)

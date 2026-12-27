@@ -11,6 +11,7 @@ from app.auth import get_current_user, require_roles
 from app.database import get_db
 from app.errors import APIError
 from app.models import IdempotencyKey, Order, OrderEvent, User, new_id
+from app.rate_limit import check_rate_limit
 from app.redis_client import get_redis
 from app.utils import publish_tracking_event
 from app.workers.dispatcher import DISPATCH_QUEUE_KEY
@@ -47,23 +48,35 @@ async def create_order(
     user: dict[str, Any] = Depends(require_roles("customer")),
     db: AsyncSession = Depends(get_db),
 ):
+    rl_headers = await check_rate_limit(
+        scope="orders_create",
+        identifier=f"customer:{user['id']}",
+        limit=60,
+        window_seconds=60,
+    )
+
     if not idempotency_key or not idempotency_key.strip():
         raise APIError(
             400,
             "MISSING_IDEMPOTENCY_KEY",
             "Idempotency-Key header is required to create an order",
+            headers=rl_headers,
         )
     idem_key = f"orders:{user['id']}:{idempotency_key.strip()}"
 
     # Check if already stored
     existing = await db.get(IdempotencyKey, idem_key)
     if existing is not None:
-        return JSONResponse(status_code=existing.status_code, content=existing.response_body)
+        return JSONResponse(
+            status_code=existing.status_code,
+            content=existing.response_body,
+            headers=rl_headers,
+        )
 
     # Validate restaurant exists
     restaurant = await db.get(User, body.restaurant_id)
     if restaurant is None or restaurant.role != "restaurant":
-        raise APIError(404, "RESTAURANT_NOT_FOUND", "Restaurant not found")
+        raise APIError(404, "RESTAURANT_NOT_FOUND", "Restaurant not found", headers=rl_headers)
 
     # Compute total if not explicitly supplied
     computed_total = body.total
@@ -114,8 +127,12 @@ async def create_order(
         await db.rollback()
         existing = await db.get(IdempotencyKey, idem_key)
         if existing is not None:
-            return JSONResponse(status_code=existing.status_code, content=existing.response_body)
-        raise APIError(409, "CONFLICT", "Duplicate order request conflict")
+            return JSONResponse(
+                status_code=existing.status_code,
+                content=existing.response_body,
+                headers=rl_headers,
+            )
+        raise APIError(409, "CONFLICT", "Duplicate order request conflict", headers=rl_headers)
 
     redis = get_redis()
     await publish_tracking_event(
@@ -129,7 +146,7 @@ async def create_order(
             "rider_id": order.rider_id,
         },
     )
-    return JSONResponse(status_code=201, content=response_body)
+    return JSONResponse(status_code=201, content=response_body, headers=rl_headers)
 
 
 @router.get("/{order_id}")

@@ -58,6 +58,15 @@ flowchart LR
 - During dispatch, candidate riders returned by `GEOSEARCH` are filtered for online presence in a single round-trip using Redis `MGET`.
 - For riders with active orders, live coordinates and Haversine ETAs (25 km/h city speed) are fanned out via Redis Pub/Sub (`order:track:{order_id}`) directly to connected SSE clients.
 
+### 4. Redis Fixed-Window Rate Limiting (Bonus)
+- Implemented in `app/rate_limit.py` using the existing async Upstash Redis client (`INCR` + `EXPIRE` in a single pipeline round-trip per fixed time bucket).
+- Applied **only** to abusive/cost-sensitive endpoints:
+  - `POST /api/support/ask`: **20 requests / 60s** per authenticated user ID (or client IP fallback via `X-Forwarded-For`).
+  - `POST /api/orders`: **60 requests / 60s** per `customer_id`.
+- Excluded from rate limiting: `/api/eval/actors`, `/api/riders/*`, `/api/orders/*/status`, `/api/orders/*/track`, and `/api/payments/webhook` so high-volume dispatch and load tests are never throttled.
+- Always attaches `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers and returns `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`) in the standard error envelope when exceeded.
+- **Fail-open**: If Redis errors or times out, the limiter logs a warning and allows the request through rather than causing an API outage.
+
 ## Trade-offs
 
 - **Single process vs. separate worker service**: Running the 8 dispatch consumers and expiry sweeper inside FastAPI's `lifespan` fits a single free-tier Render instance while decoupling dispatch latency from HTTP requests via Redis queues.

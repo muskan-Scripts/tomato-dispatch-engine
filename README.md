@@ -71,6 +71,7 @@ The response returns JWT `token` values for each actor, ready to use in `Authori
 - [x] **M5** — Live tracking SSE stream with Haversine ETA (`GET /api/orders/:id/track`)
 - [x] **M6** — Raw-body HMAC-SHA256 payment webhook with replay protection & idempotency (`POST /api/payments/webhook`)
 - [x] **M7** — Tool-grounded AI support assistant with deterministic fallback (`POST /api/support/ask`)
+- [x] **Bonus** — Redis fixed-window rate limiting on `POST /api/support/ask` (20 req/60s per user/IP) and `POST /api/orders` (60 req/60s per `customer_id`) with fail-open resilience and `X-RateLimit-*` headers
 - [x] **G1** — Automated tests for core contract & 10-way parallel accept race (`tests/test_core.py`, `tests/test_dispatch_race.py`)
 - [x] **G2** — Load & invariant simulator (`scripts/simulate.py`)
 - [x] **Deploy** — One-click `render.yaml`

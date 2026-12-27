@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request, Response
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.errors import APIError
 from app.models import Order, OrderEvent
+from app.rate_limit import check_rate_limit, get_user_or_ip_identifier
 from app.redis_client import get_redis
 from app.utils import estimate_eta_minutes
 from app.workers.dispatcher import RIDERS_GEO_KEY
@@ -202,10 +203,22 @@ async def _run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/ask")
-async def ask_support(body: SupportAskRequest):
+async def ask_support(
+    body: SupportAskRequest,
+    request: Request,
+    response: Response,
+):
+    rl_headers = await check_rate_limit(
+        scope="support_ask",
+        identifier=get_user_or_ip_identifier(request),
+        limit=20,
+        window_seconds=60,
+        response=response,
+    )
+
     order_data = await get_order_details(body.order_id)
     if "error" in order_data:
-        raise APIError(404, "ORDER_NOT_FOUND", order_data["error"])
+        raise APIError(404, "ORDER_NOT_FOUND", order_data["error"], headers=rl_headers)
 
     rider_data = await get_rider_location_and_eta(body.order_id)
     delay_reason = _classify_delay_reason(order_data, rider_data)

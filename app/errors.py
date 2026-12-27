@@ -9,11 +9,13 @@ class APIError(Exception):
         code: str,
         message: str,
         details: Any = None,
+        headers: dict[str, str] | None = None,
     ):
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers
         super().__init__(message)
 
 
@@ -28,9 +30,14 @@ def error_payload(code: str, message: str, details: Any = None) -> dict[str, Any
 
 
 def error_response(
-    status_code: int, code: str, message: str, details: Any = None
+    status_code: int,
+    code: str,
+    message: str,
+    details: Any = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
         content=error_payload(code, message, details),
+        headers=headers,
     )

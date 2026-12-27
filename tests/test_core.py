@@ -240,3 +240,25 @@ async def test_rider_location_and_support_endpoint(client: AsyncClient):
     assert sup_data["order_id"] == oid
     assert sup_data["delay_reason"] == "PAYMENT_PENDING"
     assert isinstance(sup_data["answer"], str) and len(sup_data["answer"]) > 5
+
+
+@pytest.mark.asyncio
+async def test_support_ask_rate_limiting(client: AsyncClient):
+    """Exceeding 20 req/60s on /api/support/ask returns 429 with rate-limit headers."""
+    test_ip = f"198.51.100.{uuid.uuid4().int % 200 + 1}-{uuid.uuid4().hex[:6]}"
+    headers = {"X-Forwarded-For": test_ip}
+    payload = {"order_id": "nonexistent-rate-limit-check", "question": "ping"}
+
+    for i in range(20):
+        resp = await client.post("/api/support/ask", json=payload, headers=headers)
+        assert resp.status_code == 404
+        assert resp.headers.get("X-RateLimit-Limit") == "20"
+        assert resp.headers.get("X-RateLimit-Remaining") == str(19 - i)
+        assert int(resp.headers.get("X-RateLimit-Reset", "0")) > 0
+
+    blocked = await client.post("/api/support/ask", json=payload, headers=headers)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+    assert blocked.headers.get("X-RateLimit-Limit") == "20"
+    assert blocked.headers.get("X-RateLimit-Remaining") == "0"
+    assert int(blocked.headers.get("X-RateLimit-Reset", "0")) > 0
