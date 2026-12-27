@@ -140,7 +140,7 @@ async def test_ten_parallel_accepts_exactly_one_wins(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_rider_capacity_enforcement(client: AsyncClient):
+async def test_rider_capacity_enforcement(client: AsyncClient, monkeypatch):
     """A rider with capacity=1 cannot accept a second active order."""
     actors = (
         await client.post(
@@ -181,6 +181,20 @@ async def test_rider_capacity_enforcement(client: AsyncClient):
         await session.commit()
         o1_id, o2_id = o1.id, o2.id
 
+    # Spy on Redis rpush so a live worker sharing the same Upstash queue can't flake this assertion
+    real_redis = get_redis()
+    pushed: list[tuple[str, tuple]] = []
+
+    class _RedisSpy:
+        async def rpush(self, key: str, *values):
+            pushed.append((key, values))
+            return await real_redis.rpush(key, *values)
+
+        def __getattr__(self, name: str):
+            return getattr(real_redis, name)
+
+    monkeypatch.setattr("app.routes.riders.get_redis", lambda: _RedisSpy())
+
     headers = {"Authorization": f"Bearer {rider['token']}"}
     r1 = await client.post(f"/api/riders/{rider['id']}/offers/{o1_id}/accept", headers=headers)
     assert r1.status_code == 200
@@ -194,9 +208,7 @@ async def test_rider_capacity_enforcement(client: AsyncClient):
         refreshed_o2 = await session.get(Offer, o2_id)
         assert refreshed_o2 is not None and refreshed_o2.status == "EXPIRED"
 
-    redis = get_redis()
-    queued = await redis.lrange(DISPATCH_QUEUE_KEY, 0, -1)
-    assert order2 in queued
+    assert any(key == DISPATCH_QUEUE_KEY and order2 in vals for key, vals in pushed)
 
 
 @pytest.mark.asyncio
@@ -230,13 +242,28 @@ async def test_pending_offers_count_toward_rider_capacity(client: AsyncClient):
         headers={"Authorization": f"Bearer {r2['token']}"},
     )
 
-    order1 = await _create_ready_order(client, cust, rest)
-    order2 = await _create_ready_order(client, cust, rest)
-    order3 = await _create_ready_order(client, cust, rest)
-
-    # Give r1 two active PENDING offers (filling capacity=2 before acceptance)
+    # Insert orders directly in DB as READY (without pushing to the shared queue)
+    # so an external live worker sharing Upstash Redis cannot pre-consume order3.
+    order1, order2, order3 = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     async with AsyncSessionLocal() as session:
+        session.add_all(
+            [
+                Order(
+                    id=oid,
+                    customer_id=cust["id"],
+                    restaurant_id=rest["id"],
+                    status="READY",
+                    payment_status="SUCCEEDED",
+                    total=200.0,
+                    delivery_lat=13.0827,
+                    delivery_lng=80.2707,
+                )
+                for oid in (order1, order2, order3)
+            ]
+        )
+        await session.flush()
+        # Give r1 two active PENDING offers (filling capacity=2 before acceptance)
         session.add_all(
             [
                 Offer(
